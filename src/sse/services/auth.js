@@ -6,6 +6,7 @@ import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
+import { isForbiddenBillingLane } from "@/shared/constants/billingLane.js";
 import * as log from "../utils/logger.js";
 
 // Mutex to prevent race conditions during account selection
@@ -28,6 +29,13 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string|null} model - Model name for per-model rate limit filtering
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
+  // FluxLabs billing-lane guard: every billable path selects credentials here,
+  // so a forbidden lane is refused before any connection is looked up.
+  if (isForbiddenBillingLane(resolveProviderId(provider), model)) {
+    log.warn("AUTH", `billing-lane guard: refused ${provider}/${model}`);
+    return null;
+  }
+
   const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
   const providerId = resolveProviderId(provider);
   if (!credentials?.allRateLimited || providerId !== "codex") return credentials;
