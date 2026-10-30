@@ -7,6 +7,7 @@ import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
 import { recoverClaudeRateLimitLocks, isClaudeUsageAvailable } from "./claudeQuotaRecovery.js";
+import { isForbiddenBillingLane } from "@/shared/constants/billingLane.js";
 import * as log from "../utils/logger.js";
 
 // Providers whose usage endpoint can prove an upstream rate limit was reset early.
@@ -37,6 +38,13 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string} [options.authType] - Require connections of the given authentication type
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
+  // FluxLabs billing-lane guard: every billable path selects credentials here,
+  // so a forbidden lane is refused before any connection is looked up.
+  if (isForbiddenBillingLane(resolveProviderId(provider), model)) {
+    log.warn("AUTH", `billing-lane guard: refused ${provider}/${model}`);
+    return null;
+  }
+
   const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
   const providerId = resolveProviderId(provider);
   const recoverRateLimitLocks = RATE_LIMIT_RECOVERY[providerId];
