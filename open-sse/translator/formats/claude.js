@@ -425,7 +425,7 @@ export function anchorClaudeCache(body) {
   // marker on any message, a 5m re-anchor would lose the whole cache after
   // 5 idle minutes while a direct connection keeps it for an hour. 1h after
   // the 1h head anchors is a legal order; 5m stays the default.
-  const tailTtl = body.messages.some((m) => Array.isArray(m?.content)
+  const tailTtl = Array.isArray(body.messages) && body.messages.some((m) => Array.isArray(m?.content)
     && m.content.some((b) => b?.cache_control?.ttl === "1h"))
     ? CACHE_CONTROL_1H : CACHE_CONTROL_5M;
   // Invalid markers first, whatever the budget: Anthropic rejects a tool that
