@@ -383,13 +383,13 @@ export function ensureTrailingUserTurn(messages, originalLastRole) {
 
 // Put a 5m breakpoint on the last cache-eligible block of a message.
 // thinking/redacted_thinking blocks do not accept cache_control.
-function markLastCacheableBlock(msg) {
+function markLastCacheableBlock(msg, ttl = CACHE_CONTROL_5M) {
   if (!Array.isArray(msg?.content)) return false;
   for (let i = msg.content.length - 1; i >= 0; i--) {
     const block = msg.content[i];
     if (typeof block !== "object" || block === null) continue;
     if (block.type === CLAUDE_BLOCK.THINKING || block.type === CLAUDE_BLOCK.REDACTED_THINKING) continue;
-    block.cache_control = { ...CACHE_CONTROL_5M };
+    block.cache_control = { ...ttl };
     return true;
   }
   return false;
@@ -400,14 +400,14 @@ function markLastCacheableBlock(msg) {
 // full input price, and the next request (which appends to them) writes them
 // into the cache. When the 4-marker budget has room, a 5m breakpoint on that
 // final user turn caches them now, and the next request reads them.
-function markFinalToolResults(body) {
+function markFinalToolResults(body, ttl = CACHE_CONTROL_5M) {
   const messages = body?.messages;
   const last = Array.isArray(messages) ? messages[messages.length - 1] : null;
   if (last?.role !== ROLE.USER || !Array.isArray(last.content)) return false;
   if (!last.content.some((block) => block?.type === CLAUDE_BLOCK.TOOL_RESULT)) return false;
   if (last.content.some((block) => block?.cache_control)) return false;
   if (countCacheControlBlocks(body) >= 4) return false;
-  return markLastCacheableBlock(last);
+  return markLastCacheableBlock(last, ttl);
 }
 
 // Re-anchor cache breakpoints on a Claude passthrough body (same policy as
@@ -460,6 +460,13 @@ export function anchorClaudeCache(body) {
   }
 
   if (Array.isArray(body.messages)) {
+    // The tail breakpoint keeps the client's own TTL: if the client put a 1h
+    // marker on any message, a 5m re-anchor would lose the whole cache after
+    // 5 idle minutes while a direct connection keeps it for an hour. 1h after
+    // the 1h head anchors is a legal order; 5m stays the default.
+    const tailTtl = body.messages.some((m) => Array.isArray(m?.content)
+      && m.content.some((b) => b?.cache_control?.ttl === "1h"))
+      ? CACHE_CONTROL_1H : CACHE_CONTROL_5M;
     let anchored = null;
     for (let i = body.messages.length - 1; i >= 0; i--) {
       const msg = body.messages[i];
@@ -469,19 +476,19 @@ export function anchorClaudeCache(body) {
       // Prefer the last assistant turn: it ends a completed exchange, so the
       // prefix up to it stays byte-stable across the following requests.
       if (anchored || msg.role !== ROLE.ASSISTANT) continue;
-      anchored = markLastCacheableBlock(msg);
+      anchored = markLastCacheableBlock(msg, tailTtl);
     }
 
     // First turn of a conversation has no assistant yet — anchor the final
     // message instead, so the opening prompt is cached rather than paid twice.
     if (!anchored) {
       for (let i = body.messages.length - 1; i >= 0 && !anchored; i--) {
-        anchored = markLastCacheableBlock(body.messages[i]);
+        anchored = markLastCacheableBlock(body.messages[i], tailTtl);
       }
     }
 
     // ...and a tool loop's final tool results, so the next step reads them.
-    markFinalToolResults(body);
+    markFinalToolResults(body, tailTtl);
   }
 
   return body;
