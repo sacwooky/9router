@@ -397,6 +397,14 @@ export function anchorClaudeCache(body) {
   if (Array.isArray(body.messages)) {
     for (const msg of body.messages) normalizeMessageContent(msg);
   }
+  // Read the client's TTL before any step below strips or rewrites markers.
+  // The tail breakpoint keeps the client's own TTL: if the client put a 1h
+  // marker on any message, a 5m re-anchor would lose the whole cache after
+  // 5 idle minutes while a direct connection keeps it for an hour. 1h after
+  // the 1h head anchors is a legal order; 5m stays the default.
+  const tailTtl = body.messages.some((m) => Array.isArray(m?.content)
+    && m.content.some((b) => b?.cache_control?.ttl === "1h"))
+    ? CACHE_CONTROL_1H : CACHE_CONTROL_5M;
   // Invalid markers first, whatever the budget: Anthropic rejects a tool that
   // carries BOTH defer_loading and cache_control (#3567). The re-anchor path
   // below strips them anyway; the over-budget early return used to forward
@@ -437,13 +445,6 @@ export function anchorClaudeCache(body) {
   }
 
   if (Array.isArray(body.messages)) {
-    // The tail breakpoint keeps the client's own TTL: if the client put a 1h
-    // marker on any message, a 5m re-anchor would lose the whole cache after
-    // 5 idle minutes while a direct connection keeps it for an hour. 1h after
-    // the 1h head anchors is a legal order; 5m stays the default.
-    const tailTtl = body.messages.some((m) => Array.isArray(m?.content)
-      && m.content.some((b) => b?.cache_control?.ttl === "1h"))
-      ? CACHE_CONTROL_1H : CACHE_CONTROL_5M;
     let anchored = null;
     for (let i = body.messages.length - 1; i >= 0; i--) {
       const msg = body.messages[i];
