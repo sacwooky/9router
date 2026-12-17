@@ -1,4 +1,7 @@
 import "open-sse/index.js";
+import { localJob, reserved } from "../services/localJobs.mjs";
+import { dispatch } from "../services/localDispatch.mjs";
+import { getApiKeyByKey } from "@/lib/db/repos/apiKeysRepo.js";
 
 import {
   getProviderCredentials,
@@ -36,13 +39,25 @@ import { resolveProviderId } from "@/shared/constants/providers.js";
  * Supports: OpenAI, Claude, Gemini, OpenAI Responses API formats
  * Format detection and translation handled by translator
  */
-export async function handleChat(request, clientRawRequest = null) {
-  let body;
+export async function handleChat(request, clientRawRequest = null, direct = false) {
+  let body, raw;
   try {
-    body = await request.json();
+    if (direct && Number(request.headers.get("content-length")) <= 2048) {
+      raw = Buffer.from(await request.arrayBuffer());
+      body = JSON.parse(new TextDecoder().decode(raw));
+    } else {
+      body = await request.json();
+    }
   } catch {
     log.warn("CHAT", "Invalid JSON body");
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid JSON body");
+  }
+
+  if (reserved(body?.model)) {
+    return await localJob(request, body.model, raw, {
+      env: process.env, lookup: getApiKeyByKey, dispatch,
+      denied: async (req, model) => enforceKeyAccess(await getKeyAccessContext(req), model),
+    });
   }
 
   // Build clientRawRequest for logging (if not provided)
@@ -193,7 +208,9 @@ export async function handleChat(request, clientRawRequest = null) {
  * Handle single model chat request
  */
 async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null) {
+  if (reserved(modelStr)) return new Response(null, { status: 403 });
   const modelInfo = await getModelInfo(modelStr);
+  if (reserved(modelInfo.provider) || reserved(modelInfo.model)) return new Response(null, { status: 403 });
 
   // If provider is null, this might be a combo name - check and handle
   if (!modelInfo.provider) {
