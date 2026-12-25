@@ -1,11 +1,40 @@
 import { createHash } from "node:crypto";
 
-const prompts = {
-  "fxq4/Qwen4-35B-A3B": "Return only JSON with key severity. Use incident if failed is positive, else delayed if overdue is positive, else unverified if unknown is positive, else healthy.",
-  "fxq36/Qwen3.6-35B-A3B": "Return only JSON with key investigate. Use failures if failed is positive and at least overdue. Else use schedule if overdue is positive. Else use evidence if unknown is positive. Else use none.",
+const severity = {
+  prompt: "Return only JSON with key severity. Use incident if failed is positive, else delayed if overdue is positive, else unverified if unknown is positive, else healthy.",
+  answer: ({ failed, overdue, unknown }) =>
+    ({ severity: failed ? "incident" : overdue ? "delayed" : unknown ? "unverified" : "healthy" }),
+};
+const investigate = {
+  prompt: "Return only JSON with key investigate. Use failures if failed is positive and at least overdue. Else use schedule if overdue is positive. Else use evidence if unknown is positive. Else use none.",
+  answer: ({ failed, overdue, unknown }) =>
+    ({ investigate: failed && failed >= overdue ? "failures" : overdue ? "schedule" : unknown ? "evidence" : "none" }),
+};
+const qwen = {
+  switches: ["LOCAL_JOBS"], hostEnv: "LOCAL_JOBS_HOST", slotContext: 32768, reasoning: false, timeout: 170000,
+  maxReply: 65536, settings: { max_tokens: 256, chat_template_kwargs: { enable_thinking: false } },
+};
+const freeze = o => {
+  for (const v of Object.values(o)) if (typeof v === "object" && v) freeze(v);
+  return Object.freeze(o);
 };
 
-export const reserved = model => typeof model === "string" && /(?:^|\/)\s*fxq(?:36|4)(?:\s*\/|$)/i.test(model);
+// One row per device. No prototype, so an unknown device has no row and is refused.
+// slotContext null: that server has no /slots; a busy or absent one answers with an error instead.
+// reasoning true: thinking may come back beside the answer; it is dropped, never returned or logged.
+export const routes = freeze({
+  __proto__: null,
+  fxq4: { model: "Qwen4-35B-A3B", port: 8081, ...severity, ...qwen },
+  fxq36: { model: "Qwen3.6-35B-A3B", port: 8082, ...investigate, ...qwen },
+  fxds: {
+    model: "DeepSeek-V4.1-Flash-1214", port: 8083, ...severity,
+    switches: ["LOCAL_JOBS", "LOCAL_JOBS_DS"], hostEnv: "LOCAL_JOBS_DS_HOST", slotContext: null, reasoning: true,
+    timeout: 660000, maxReply: 262144, settings: { max_tokens: 16384 },
+  },
+});
+
+// "[" covers a client context marker, as in "fxq4[1m]", which later steps would strip.
+export const reserved = model => typeof model === "string" && /(?:^|\/)\s*fx(?:q36|q4|ds)\s*(?:[/[]|$)/i.test(model);
 const deny = () => new Response(null, { status: 403 });
 const hashId = id => createHash("sha256").update(id).digest("hex");
 
@@ -15,7 +44,9 @@ export async function localJob(request, model, raw, options) {
   try {
     const { env, lookup, denied, dispatch } = options;
     const url = new URL(request.url);
-    if (env.LOCAL_JOBS !== "1" || !Object.hasOwn(prompts, model) ||
+    const [device, bare] = model.split("/");
+    const route = routes[device];
+    if (!route || model !== device + "/" + route.model || !route.switches.every(name => env[name] === "1") ||
         url.pathname !== "/v1/chat/completions" || url.search || request.method !== "POST" ||
         !raw || raw.length > 2048 || request.headers.get("content-type") !== "application/json" ||
         ["x-api-key", "x-goog-api-key", "content-encoding"].some(k => request.headers.has(k))) return deny();
@@ -31,19 +62,15 @@ export async function localJob(request, model, raw, options) {
 
     // Byte equality also rejects duplicate keys and instructions before any upstream request.
     const content = JSON.parse(raw.toString("utf8")).messages[0].content;
-    const { ok, failed, overdue, unknown, receipt } = JSON.parse(content.slice(prompts[model].length + 1));
+    const { ok, failed, overdue, unknown, receipt } = JSON.parse(content.slice(route.prompt.length + 1));
     const counts = [ok, failed, overdue, unknown];
     if (!counts.every(n => Number.isInteger(n) && n >= 0 && n <= 1000000) ||
         !counts.some(Boolean) || typeof receipt !== "string" || !/^[a-f0-9]{32}$/.test(receipt)) return deny();
     const data = JSON.stringify({ source, ok, failed, overdue, unknown, receipt });
-    const messages = [{ role: "user", content: prompts[model] + "\n" + data }];
+    const messages = [{ role: "user", content: route.prompt + "\n" + data }];
     if (!raw.equals(Buffer.from(JSON.stringify({ model, messages })))) return deny();
-    const [device, bare] = model.split("/");
-    const answer = device === "fxq4"
-      ? { severity: failed ? "incident" : overdue ? "delayed" : unknown ? "unverified" : "healthy" }
-      : { investigate: failed && failed >= overdue ? "failures" : overdue ? "schedule" : unknown ? "evidence" : "none" };
-    const payload = { model: bare, messages, temperature: 0, stream: false, max_tokens: 256,
-      chat_template_kwargs: { enable_thinking: false } };
+    const answer = route.answer({ failed, overdue, unknown });
+    const payload = { model: bare, messages, temperature: 0, stream: false, ...route.settings };
     const meta = { caller, source, device, model, receipt };
     const actual = await dispatch(meta, payload, answer);
     if (!actual) return new Response(null, { status: 503 });

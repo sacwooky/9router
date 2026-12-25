@@ -1,8 +1,9 @@
 import { request } from "node:http";
 import { lstat, open, rename, unlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { routes } from "./localJobs.mjs";
 
-function postOrInspect(host, port, signal, data) {
+function postOrInspect(host, port, signal, data, maxReply = 65536) {
   return new Promise((resolve, reject) => {
     const req = request({ host, port, signal, agent: false,
       method: data ? "POST" : "GET", path: data ? "/v1/chat/completions" : "/slots",
@@ -12,7 +13,7 @@ function postOrInspect(host, port, signal, data) {
       res.on("error", reject);
       res.on("data", b => {
         size += b.length;
-        if (size > 65536) res.destroy(new Error("oversize"));
+        if (size > maxReply) res.destroy(new Error("oversize"));
         else chunks.push(b);
       });
       res.on("end", () => {
@@ -45,8 +46,9 @@ async function audit(dir, meta, status, start) {
 
 // Use a single private host volume shared by workers. Never guess that a lock is stale.
 export async function dispatch(meta, payload, answer, dir = "/var/lib/router-local-jobs",
-                               send = postOrInspect, host = process.env.LOCAL_JOBS_HOST) {
-  if (!/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(host) ||
+                               send = postOrInspect, host = process.env[routes[meta.device]?.hostEnv]) {
+  const route = routes[meta.device];
+  if (!route || !/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(host) ||
       host.split(".").some(n => String(Number(n)) !== n || Number(n) > 255)) return null;
   const state = await lstat(dir);
   if (!state.isDirectory() || state.uid !== process.getuid() || (state.mode & 0o777) !== 0o700) return null;
@@ -60,17 +62,18 @@ export async function dispatch(meta, payload, answer, dir = "/var/lib/router-loc
     await fd.writeFile(meta.receipt);
     await fd.sync();
     await audit(dir, meta, "started", start);
-    const signal = AbortSignal.timeout(170000);
-    const port = meta.device === "fxq4" ? 8081 : 8082;
-    const slots = await send(host, port, signal);
-    if (!Array.isArray(slots) || slots.length !== 1 || slots[0].is_processing !== false ||
-        slots[0].n_ctx !== 32768) throw Error("slot");
-    const result = await send(host, port, signal, payload);
+    const signal = AbortSignal.timeout(route.timeout);
+    if (route.slotContext !== null) {
+      const slots = await send(host, route.port, signal);
+      if (!Array.isArray(slots) || slots.length !== 1 || slots[0].is_processing !== false ||
+          slots[0].n_ctx !== route.slotContext) throw Error("slot");
+    }
+    const result = await send(host, route.port, signal, payload, route.maxReply);
     release = true;
     const c = result.choices?.[0], m = c?.message;
     if (result.model !== payload.model || !Array.isArray(result.choices) || result.choices.length !== 1 ||
-        c.finish_reason !== "stop" || m?.role !== "assistant" || m.tool_calls || m.reasoning ||
-        m.reasoning_content || typeof m.content !== "string" || Buffer.byteLength(m.content) > 256 ||
+        c.finish_reason !== "stop" || m?.role !== "assistant" || m.tool_calls ||
+        (!route.reasoning && (m.reasoning || m.reasoning_content)) || typeof m.content !== "string" || Buffer.byteLength(m.content) > 256 ||
         !/^\s*\{\s*"[a-z]+"\s*:\s*"[a-z]+"\s*\}\s*$/.test(m.content)) throw Error("output");
     const actual = JSON.parse(m.content);
     if (JSON.stringify(actual) !== JSON.stringify(answer)) throw Error("mismatch");
