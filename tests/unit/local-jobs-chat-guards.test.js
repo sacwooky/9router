@@ -47,6 +47,10 @@ const post = (body, headers) => handleChat(new Request("http://localhost/v1/chat
 }), null, true);
 beforeEach(() => {
   vi.clearAllMocks();
+  // Routes on, so a refusal cannot come from the off switch or the ambient environment.
+  vi.stubEnv("LOCAL_JOBS", "1");
+  vi.stubEnv("LOCAL_FLEET_ID_SHA256", createHash("sha256").update("fixture").digest("hex"));
+  vi.stubEnv("LOCAL_VANTAGE_ID_SHA256", "a".repeat(64));
   fx.credentials.mockResolvedValue({ connectionId: "c", connectionName: "c" });
   fx.core.mockImplementation(async () => ({ success: true, response: Response.json({ choices: [] }) }));
   fx.dispatch.mockImplementation(async (_, __, answer) => answer);
@@ -65,12 +69,10 @@ it.each([
   expect((await ask(refused)).status).toBe(403);
   expect(fx.credentials).not.toHaveBeenCalled();
   expect(fx.core).not.toHaveBeenCalled();
+  expect(fx.dispatch).not.toHaveBeenCalled();
 });
 
 it("admits a declared size of 2048 bytes and refuses 2049", async () => {
-  vi.stubEnv("LOCAL_JOBS", "1");
-  vi.stubEnv("LOCAL_FLEET_ID_SHA256", createHash("sha256").update("fixture").digest("hex"));
-  vi.stubEnv("LOCAL_VANTAGE_ID_SHA256", "a".repeat(64));
   const input = { source: "fleet", ok: 1, failed: 0, overdue: 0, unknown: 0, receipt: "e".repeat(32) };
   const content = "Return only JSON with key severity. Use incident if failed is positive, else delayed if overdue is positive, else unverified if unknown is positive, else healthy.\n" + JSON.stringify(input);
   const job = { model: "fxq4/Qwen4-35B-A3B", messages: [{ role: "user", content }] };
