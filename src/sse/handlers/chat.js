@@ -1,4 +1,7 @@
 import "open-sse/index.js";
+import { localJob, reserved } from "../services/localJobs.mjs";
+import { dispatch } from "../services/localDispatch.mjs";
+import { getApiKeyByKey } from "@/lib/db/repos/apiKeysRepo.js";
 
 import {
   getProviderCredentials,
@@ -46,19 +49,33 @@ function getClaudeCompactModel({ headers, endpoint }, body) {
   if (requestClass && requestClass !== "compaction") return null;
   return model.trim();
 }
+import { isForbiddenBillingLane, billingLaneDeniedMessage } from "@/shared/constants/billingLane.js";
+import { resolveProviderId } from "@/shared/constants/providers.js";
 
 /**
  * Handle chat completion request
  * Supports: OpenAI, Claude, Gemini, OpenAI Responses API formats
  * Format detection and translation handled by translator
  */
-export async function handleChat(request, clientRawRequest = null) {
-  let body;
+export async function handleChat(request, clientRawRequest = null, direct = false) {
+  let body, raw;
   try {
-    body = await request.json();
+    if (direct && Number(request.headers.get("content-length")) <= 2048) {
+      raw = Buffer.from(await request.arrayBuffer());
+      body = JSON.parse(new TextDecoder().decode(raw));
+    } else {
+      body = await request.json();
+    }
   } catch {
     log.warn("CHAT", "Invalid JSON body");
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid JSON body");
+  }
+
+  if (reserved(body?.model)) {
+    return await localJob(request, body.model, raw, {
+      env: process.env, lookup: getApiKeyByKey, dispatch,
+      denied: async (req, model) => enforceKeyAccess(await getKeyAccessContext(req), model),
+    });
   }
 
   // Build clientRawRequest for logging (if not provided)
@@ -126,6 +143,8 @@ export async function handleChat(request, clientRawRequest = null) {
     ? stripModelContextMarker(compactModel)
     : { model: originalModel, contextMarker: originalMarker };
   if (modelStr !== originalModel) {
+    // The compact header is a second way to name a model; reserved local names stay refused here too.
+    if (reserved(modelStr)) return new Response(null, { status: 403 });
     const compactDenied = await enforceKeyAccess(keyAccess, modelStr);
     if (compactDenied) return compactDenied;
     body.model = modelStr;
@@ -250,11 +269,13 @@ async function handleChatCombo(body, modelStr, comboModels, context) {
 
 async function handleSingleModelChat(body, modelStr, context, requestedModel = null) {
   const { clientRawRequest, request, apiKey, comboLookup, path } = context;
+  if (reserved(modelStr)) return new Response(null, { status: 403 });
   if (path?.has(modelStr)) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Circular combo reference");
   if (comboLookup && Object.hasOwn(comboLookup, modelStr) && !modelStr.includes("/")) {
     return handleChatCombo(body, modelStr, comboLookup[modelStr], context);
   }
   const modelInfo = await getModelInfo(modelStr);
+  if (reserved(modelInfo.provider) || reserved(modelInfo.model)) return new Response(null, { status: 403 });
   if (!modelInfo.provider) {
     const comboModels = await getComboModels(modelStr);
     if (comboModels) return handleChatCombo(body, modelStr, comboModels, context);
@@ -263,6 +284,13 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
   }
 
   const { provider, model } = modelInfo;
+
+  // FluxLabs billing-lane guard. auth.js refuses these too; this answers the
+  // client with the reason instead of "no active credentials".
+  if (isForbiddenBillingLane(resolveProviderId(provider), model)) {
+    log.warn("CHAT", `billing-lane guard: refused ${provider}/${model}`);
+    return errorResponse(HTTP_STATUS.FORBIDDEN, billingLaneDeniedMessage(model));
+  }
 
   // Routing shown in the unified "▶" line (client model → provider/model)
 
