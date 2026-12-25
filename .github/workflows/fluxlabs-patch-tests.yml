@@ -61,3 +61,36 @@ jobs:
           set -euo pipefail
           mapfile -t files < "$RUNNER_TEMP/patch-tests.txt"
           npx vitest run --reporter=verbose "${files[@]}"
+
+  # Every test file, with no network, so no test can reach a provider. Upstream's own release fails some tests;
+  # those are listed in tests/known-failing.txt and anything else that fails is ours.
+  full-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npm --prefix tests install --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+
+      - name: Install ffmpeg, which the audio tests run
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      # TZ: one upstream snapshot holds the machine's time zone offset.
+      - name: Run every test file without a network
+        working-directory: tests
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/full-suite.json"
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/data"
+          # vitest exits non-zero for the known failures; check-full-suite.mjs decides, and fails without a report.
+          sudo unshare --net bash -c 'ip link set lo up && user="$1" && shift && exec sudo -u "$user" env "$@"' _ "$USER" \
+            PATH="$PATH" HOME="$RUNNER_TEMP/home" DATA_DIR="$RUNNER_TEMP/data" TZ=UTC \
+            npx vitest run --testTimeout=30000 --reporter=default --reporter=json --outputFile.json="$report" || true
+          node check-full-suite.mjs "$report"

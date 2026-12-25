@@ -1,0 +1,71 @@
+translator/golden-request.test.js > GOLDEN request: OpenAI → Gemini full body (system/image/tool/tool_result)
+translator/golden-url-header.test.js > GOLDEN buildHeaders (default executor providers) cline → headers (apiKey / oauth)
+translator/golden-url-header.test.js > GOLDEN buildHeaders (default executor providers) clinepass → headers (apiKey / oauth)
+translator/golden-url-header.test.js > GOLDEN buildHeaders (default executor providers) codebuddy-cn → headers (apiKey / oauth)
+translator/golden-url-header.test.js > GOLDEN buildHeaders (default executor providers) codebuddy-intl → headers (apiKey / oauth)
+translator/golden-url-header.test.js > GOLDEN buildHeaders (default executor providers) kimi → headers (apiKey / oauth)
+unit/aggregator-providers-batch.test.js > authenticated model discovery points each entry at that provider's own /models URL
+unit/aggregator-providers-batch.test.js > authenticated model discovery registers every batch provider in the /models resolver
+unit/claude-header-forwarding.test.js > proxyAwareFetch — api.anthropic.com routing does NOT route non-Anthropic hosts through gotScraping
+unit/claude-header-forwarding.test.js > proxyAwareFetch — api.anthropic.com routing falls back gracefully when got-scraping throws on non-streaming path
+unit/claude-header-forwarding.test.js > proxyAwareFetch — api.anthropic.com routing routes api.anthropic.com to gotScraping (non-streaming) and returns ok response
+unit/codebuddy-provider-models-route.test.js > CodeBuddy dashboard live catalog registers both CodeBuddy providers in the shared and provider-page live catalog lists
+unit/codebuddy-provider-models-route.test.js > CodeBuddy dashboard live catalog returns an empty list with a warning on upstream failure so callers keep static rows
+unit/codebuddy-provider-models-route.test.js > CodeBuddy dashboard live catalog serves the live catalog through the provider-models route with caps and levels
+unit/codex-refresh-token.test.js > Codex Refresh Token CodexExecutor credential lifecycle should de-duplicate concurrent refreshes for the same Codex connection
+unit/codex-refresh-token.test.js > Codex Refresh Token CodexExecutor credential lifecycle should refresh Codex credentials and preserve omitted id_token
+unit/codex-refresh-token.test.js > Codex Refresh Token refreshCodexToken should keep old refresh_token when server does not return new one
+unit/codex-refresh-token.test.js > Codex Refresh Token refreshCodexToken should return new refresh_token when server provides one (token rotation)
+unit/codex-settings-refresh.test.js > Codex settings refresh keeps an unmatched active URL in the custom endpoint slot
+unit/combo-autoswitch.test.js > detectRequiredCapabilities web_search tool -> search
+unit/combo-credit-fallback.test.js > combo credit fallback routes a 400 response correctly: Bad request
+unit/commandcode-live-models.test.js > CommandCode catalog — failure handling surfaces the upstream status instead of crashing
+unit/commandcode-live-models.test.js > CommandCode catalog — live models reach the dashboard identifies as the CommandCode CLI and never leaks the connection key
+unit/db-benchmark.test.js > (the file does not load)
+unit/embeddings.cloud.test.js > (the file does not load)
+unit/headroom-responses-format.test.js > compressWithHeadroom openai-responses format (#1998) skips Responses tool/reasoning history instead of collapsing it into a message (#2132)
+unit/kenari-deepseek-vision-zed-modal.test.js > LIVE_CATALOG_PROVIDERS includes zed (#4244) zedModels hook call is present in the file
+unit/kiro-external-idp.test.js > Kiro external_idp (CLIProxyAPI) import and refresh refreshes Microsoft external_idp tokens with form-encoded OAuth body
+unit/mimo-free.live.test.js > MiMo Free anti-abuse gate (live) chat WITH Chrome User-Agent → 200
+unit/mimo-free.live.test.js > MiMo Free bootstrap (live) bootstrap returns 200 with JWT
+unit/minimax-live-models.test.js > MiniMax live discovery publishes live IDs in both route lists and honors the explicit gateway model selection
+unit/minimax-transport-target-format.test.js > MiniMax-M3 multi-transport routing keeps OpenAI image blocks on the matching OpenAI transport
+unit/model-select-deactivated-provider.test.js > ModelSelectModal source verification for deactivated providers fetches /api/providers on modal open
+unit/nous-provider-routes.test.js > Nous route wiring (API key + OAuth) lists authenticated text models and filters non-chat catalogue entries
+unit/nvidia-params.test.js > (the file does not load)
+unit/oauth-cursor-auto-import.test.js > GET /api/oauth/cursor/auto-import extracts tokens using exact keys
+unit/oauth-cursor-auto-import.test.js > GET /api/oauth/cursor/auto-import falls back to fuzzy key matching on macOS when exact keys are missing
+unit/oauth-cursor-auto-import.test.js > GET /api/oauth/cursor/auto-import linux uses single hardcoded path and original error message
+unit/oauth-cursor-auto-import.test.js > GET /api/oauth/cursor/auto-import returns descriptive error if macOS db file exists but cannot be opened
+unit/oauth-cursor-auto-import.test.js > GET /api/oauth/cursor/auto-import returns login-prompt error when tokens are missing even after fallback
+unit/oauth-cursor-auto-import.test.js > GET /api/oauth/cursor/auto-import returns not-found when no macOS cursor db paths are accessible
+unit/oauth-cursor-auto-import.test.js > GET /api/oauth/cursor/auto-import unsupported platform returns 400
+unit/oauth-cursor-auto-import.test.js > GET /api/oauth/cursor/auto-import unwraps JSON-encoded string values
+unit/openai-to-claude.test.js > openaiToClaudeResponse omits empty Read pages tool argument before emitting Claude input deltas
+unit/opencode-go-models.test.js > OpenCode Go family fallback (unknown/passthrough ids) keeps unknown minimax/qwen ids on the /messages lane too
+unit/opencode-go-models.test.js > OpenCode Go model catalog matches the documented model IDs
+unit/opencode-go-session.test.js > chatCore provider session forwarding passes the original provider session and client tool on initial and retry execution
+unit/opencode-go-session.test.js > upstream stop sequences handles stop for opencode-go/muse-ember-1.1-free
+unit/opencode-go-session.test.js > upstream stop sequences handles stop for opencode-go/muse-ember-1.1-free(high)
+unit/qoder-proxy-replay.test.js > Qoder signed inference transport does not replay a signed POST after proxy response loss (null)
+unit/qoder-proxy-replay.test.js > Qoder signed inference transport does not replay a signed POST after proxy response loss ({"strictProxy":false})
+unit/qoder-proxy-replay.test.js > Qoder signed inference transport generates a fresh COSY identity when the caller retries after transport failure
+unit/qoder-proxy-replay.test.js > Qoder signed inference transport preserves caller cancellation without replaying the request
+unit/qoder-proxy-replay.test.js > Qoder signed inference transport still supports successful inference with proxy=false
+unit/qoder-proxy-replay.test.js > Qoder signed inference transport still supports successful inference with proxy=true
+unit/request-details-tab.test.js > backupDbLite — excludes requestDetails, keeps critical data backup file omits requestDetails rows but keeps other tables
+unit/security-audit.test.js > AUDIT-002: API key masking byApiKey object keys should use masked key, not raw key
+unit/token-refresh-generic.test.js > Cline refresh uses the extension JSON refresh contract
+unit/token-refresh-generic.test.js > refreshAccessToken — config-driven profiles claude: JSON body, client_id only (no client_secret)
+unit/token-refresh-generic.test.js > refreshAccessToken — config-driven profiles dedupes concurrent calls with same refresh token (same dedupKey)
+unit/token-refresh-generic.test.js > refreshAccessToken — config-driven profiles github: omits client_secret when config has none
+unit/token-refresh-generic.test.js > refreshAccessToken — config-driven profiles iflow: Basic Auth header from clientId:clientSecret, form body keeps client_secret
+unit/token-refresh-generic.test.js > refreshAccessToken — config-driven profiles kimi: merges X-Msh-* headers from credentials.providerSpecificData.deviceId
+unit/translator-request-normalization.test.js > request normalization claudeToOpenAIRequest flattens text-only content arrays into string
+unit/translator-request-normalization.test.js > request normalization filterToOpenAIFormat flattens text-only arrays to string
+unit/translator-request-normalization.test.js > request normalization parseSSELine supports provider raw NDJSON stream lines
+unit/translator-request-normalization.test.js > request normalization translateRequest keeps /v1/messages Claude->OpenAI text payloads string-safe
+unit/xai-oauth-service.test.js > xai/oauth service exchanges dashboard codes against the discovered xAI token endpoint
+unit/xai-oauth-service.test.js > xai/oauth service generates dashboard auth data with CLIProxyAPI PKCE size and discovered endpoints
+unit/zed-live-models.test.js > criterion 4b — empty catalog → explicit warning returns warning instead of silent zero
+unit/zed-live-models.test.js > criterion 5 — resolver failure → useful warning, no crash returns 200 with warning text
