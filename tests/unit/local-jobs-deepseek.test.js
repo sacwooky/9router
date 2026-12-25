@@ -7,12 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const fx = vi.hoisted(() => ({ dir: "", port: 0, targets: [], credentials: vi.fn(), core: vi.fn() }));
+const fx = vi.hoisted(() => ({ dir: "", port: 0, silent: false, targets: [], credentials: vi.fn(), core: vi.fn() }));
 vi.mock("node:http", async importOriginal => {
   const http = await importOriginal();
   return { ...http, request: (o, cb) => {
     fx.targets.push(`${o.method} ${o.host}:${o.port}${o.path}`);
-    return http.request({ ...o, host: "127.0.0.1", port: fx.port }, cb);
+    // Silent: a real socket that never connects, as with a host that is off. Its name lookup never ends.
+    const silent = fx.silent ? { host: "never.invalid", lookup: () => {} } : {};
+    return http.request({ ...o, host: "127.0.0.1", port: fx.port, ...silent }, cb);
   } };
 });
 vi.mock("@/sse/services/localDispatch.mjs", async importOriginal => {
@@ -53,10 +55,22 @@ const ask = (model = ds, prompt = severity) => handleChat(new Request("http://lo
   headers: { authorization: "Bearer fixture", "content-type": "application/json" },
 }), null, true);
 
+// Built from the door note (field names, reasoning_content, no tool_calls) and from receipts the same engine wrote with
+// other models (the values). It is NOT a captured DeepSeek reply: none was kept.
+const envelope = (model, finish, message) => ({
+  id: "chatcmpl-3d5a88b37df8e273ccd163b3e764d686", object: "chat.completion", created: 1792325053, model,
+  choices: [{ index: 0, message: { role: "assistant", reasoning_content: "secret thinking", ...message }, finish_reason: finish }],
+  usage: { prompt_tokens: 20, completion_tokens: 21, total_tokens: 41 }, exact_mode: "exact",
+  tensorfold: { enable_thinking: true, reasoning_effort: "high", engine: "lanes" },
+  speculative: { rounds: 20, drafted: 0, accepted: 0, acceptance_rate: 0 },
+});
+const plain = (model, finish, message) =>
+  ({ model, choices: [{ finish_reason: finish, message: { role: "assistant", ...message } }] });
+
 let server, bodies, reply;
 beforeEach(async () => {
   vi.clearAllMocks();
-  fx.targets = []; bodies = [];
+  fx.targets = []; fx.silent = false; bodies = [];
   fx.dir = await mkdtemp(join(tmpdir(), "job-ds-"));
   await chmod(fx.dir, 0o700);
   const env = { LOCAL_JOBS: "1", LOCAL_JOBS_DS: "1", LOCAL_JOBS_HOST: "100.64.0.4", LOCAL_JOBS_DS_HOST: "100.64.0.9",
@@ -74,8 +88,9 @@ beforeEach(async () => {
     if (reply.drop) return req.socket.destroy();
     res.statusCode = reply.status;
     if (reply.cut) return res.writeHead(reply.status, { "content-length": 99 }).write("{", () => res.destroy());
-    res.end(JSON.stringify({ model: reply.model ?? JSON.parse(body).model, choices: [{ finish_reason: reply.finish,
-      message: { role: "assistant", content: reply.content, ...reply.message } }] }));
+    const asked = JSON.parse(body).model;
+    const shape = asked === routes.fxds.model ? envelope : plain;
+    res.end(reply.raw ?? JSON.stringify(shape(reply.model ?? asked, reply.finish, { content: reply.content, ...reply.message })));
   });
   await new Promise(done => server.listen(0, "127.0.0.1", done));
   fx.port = server.address().port;
@@ -153,23 +168,31 @@ it("never uses another route's host, or one outside the private range", async ()
   expect(fx.targets).toEqual([]);
 });
 
-const refusals = [400, 413, 429, 502, 503, 504].map(status => [`error ${status}`, { status }]);
+const refusals = [400, 404, 411, 413, 429, 502, 503, 504].map(status => [`error ${status}`, { status }]);
 const wrong = ["a wrong answer", { content: '{"severity":"healthy"}' }];
 const noTools = ["an empty tool list", { message: { tool_calls: [] } }];
 const tool = ["a tool call", { message: { tool_calls: [{}] } }];
+const notJson = [["a 200 that is not JSON", { raw: "oops" }], ["an empty 200", { raw: "" }]];
 // Fails once, then asks again with a good reply: 200 only if the lock was released.
 const failThenRetry = async (change, model = ds) => {
   const good = { ...reply };
+  fx.silent = !!change.silent;
   Object.assign(reply, change);
   const first = await ask(model);
   expect([first.status, await first.text()]).toEqual([503, ""]);
   const locked = (await readdir(fx.dir)).includes(model.split("/")[0] + ".lock");
   if (change.down) await new Promise(done => server.listen(fx.port, "127.0.0.1", done));
   reply = good;
+  fx.silent = false;
   expect((await ask(model)).status).toBe(locked ? 503 : 200);
   return locked;
 };
 const stop = () => new Promise(done => server.close(done));
+// Shortens only the 5 second wait for a connection.
+const quickConnect = () => {
+  const real = setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation((run, ms, ...rest) => real(run, ms === 5000 ? 50 : ms, ...rest));
+};
 
 it.each(refusals)("reports not available after a complete %s and releases the lock", async (_, change) => {
   expect(await failThenRetry(change)).toBe(false);
@@ -182,6 +205,26 @@ it("reports not available when nothing listens, and releases the lock", async ()
   expect(fx.targets).toEqual([dsPost, dsPost]);
 });
 
+it("reports not available when the host never connects, and releases the lock", async () => {
+  quickConnect();
+  expect(await failThenRetry({ silent: true })).toBe(false);
+  expect(fx.targets).toEqual([dsPost, dsPost]);
+  expect(bodies).toHaveLength(1);
+});
+
+it.each([
+  ["an answer cut off by length", { finish: "length" }],
+  ["another finish reason", { finish: "tool_calls" }],
+  ["another model name", { model: "DeepSeek-V4.1-Flash" }],
+  wrong, tool,
+  ["tool calls that are not a list", { message: { tool_calls: { length: 0 } } }],
+  ["the answer only in the thinking", { content: "", message: { reasoning_content: '{"severity":"delayed"}' } }],
+  ["an answer in a code fence", { content: '```json\n{"severity":"delayed"}\n```' }],
+])("reports not available after %s and releases the lock", async (_, change) => {
+  expect(await failThenRetry(change)).toBe(false);
+  expect(fx.targets).toEqual([dsPost, dsPost]);
+});
+
 it.each([
   ["another error status", { status: 500 }],
   ["a refusal cut off midway", { status: 429, cut: true }],
@@ -189,12 +232,7 @@ it.each([
   ["a dropped connection", { drop: true }],
   ["an oversized refusal", { status: 429, message: { reasoning: "x".repeat(262144) } }],
   ["an oversized reply", { message: { reasoning: "x".repeat(262144) } }],
-  ["an answer cut off by length", { finish: "length" }],
-  ["another finish reason", { finish: "tool_calls" }],
-  ["another model name", { model: "DeepSeek-V4.1-Flash" }],
-  wrong, tool,
-  ["tool calls that are not a list", { message: { tool_calls: { length: 0 } } }],
-  ["the answer only in the thinking", { content: "", message: { reasoning_content: '{"severity":"delayed"}' } }],
+  ...notJson,
 ])("reports not available after %s and stays locked", async (_, change) => {
   expect(await failThenRetry(change)).toBe(true);
   expect(fx.targets).toEqual([dsPost]);
@@ -208,7 +246,8 @@ it.each([[], null])("treats tool_calls %j as absent", async tool_calls => {
 
 it("keeps Qwen's lock rules: errors lock, a complete wrong answer does not", async () => {
   for (const [, change] of [wrong, tool, noTools]) expect(await failThenRetry(change, q4)).toBe(false);
-  for (const [, change] of refusals) {
+  quickConnect();
+  for (const [, change] of [...refusals, ...notJson, ["", { silent: true }]]) {
     expect(await failThenRetry(change, q4)).toBe(true);
     await rm(join(fx.dir, "fxq4.lock"));
   }

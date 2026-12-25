@@ -24,7 +24,7 @@ function postOrInspect(host, port, signal, data, maxReply = 65536) {
         } catch (e) { reject(e); }
       });
     });
-    const timer = setTimeout(() => req.destroy(Error("connect")), 5000);
+    const timer = setTimeout(() => req.destroy(Object.assign(Error("connect"), { code: "CONNECT_TIMEOUT" })), 5000);
     req.on("socket", s => s.once("connect", () => clearTimeout(timer)));
     req.on("close", () => clearTimeout(timer));
     req.on("error", reject);
@@ -70,7 +70,7 @@ export async function dispatch(meta, payload, answer, dir = "/var/lib/router-loc
           slots[0].n_ctx !== route.slotContext) throw Error("slot");
     }
     const result = await send(host, route.port, signal, payload, route.maxReply);
-    release = !route.refusals;
+    release = true;
     const c = result.choices?.[0], m = c?.message;
     if (result.model !== payload.model || !Array.isArray(result.choices) || result.choices.length !== 1 ||
         c.finish_reason !== "stop" || m?.role !== "assistant" ||
@@ -79,7 +79,6 @@ export async function dispatch(meta, payload, answer, dir = "/var/lib/router-loc
         !/^\s*\{\s*"[a-z]+"\s*:\s*"[a-z]+"\s*\}\s*$/.test(m.content)) throw Error("output");
     const actual = JSON.parse(m.content);
     if (JSON.stringify(actual) !== JSON.stringify(answer)) throw Error("mismatch");
-    release = true;
     await audit(dir, meta, "verified", start);
     return actual;
   } catch (e) {
