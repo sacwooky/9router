@@ -12,7 +12,8 @@ const investigate = {
 };
 const qwen = {
   switches: ["LOCAL_JOBS"], hostEnv: "LOCAL_JOBS_HOST", slotContext: 32768, reasoning: false, timeout: 170000,
-  maxReply: 65536, settings: { max_tokens: 256, chat_template_kwargs: { enable_thinking: false } },
+  maxReply: 65536, refusals: null, emptyTools: false,
+  settings: { max_tokens: 256, chat_template_kwargs: { enable_thinking: false } },
 };
 const freeze = o => {
   for (const v of Object.values(o)) if (typeof v === "object" && v) freeze(v);
@@ -21,6 +22,9 @@ const freeze = o => {
 
 // One row per device. No prototype, so an unknown device has no row and is refused.
 // slotContext null: that server has no /slots; a busy or absent one answers with an error instead.
+// refusals: errors after which the server is done with the request, so the lock is released. With a list, every other
+// failure keeps the lock, a wrong answer included. With null, any complete 200 releases it and no error does.
+// emptyTools true: an empty tool_calls list counts as none.
 // reasoning true: thinking may come back beside the answer; it is dropped, never returned or logged.
 export const routes = freeze({
   __proto__: null,
@@ -29,7 +33,8 @@ export const routes = freeze({
   fxds: {
     model: "DeepSeek-V4.1-Flash-1214", port: 8083, ...severity,
     switches: ["LOCAL_JOBS", "LOCAL_JOBS_DS"], hostEnv: "LOCAL_JOBS_DS_HOST", slotContext: null, reasoning: true,
-    timeout: 660000, maxReply: 262144, settings: { max_tokens: 16384 },
+    timeout: 660000, maxReply: 262144, emptyTools: true, refusals: ["ECONNREFUSED", 400, 413, 429, 502, 503, 504],
+    settings: { max_tokens: 16384 },
   },
 });
 

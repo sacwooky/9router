@@ -18,7 +18,8 @@ function postOrInspect(host, port, signal, data, maxReply = 65536) {
       });
       res.on("end", () => {
         try {
-          if (res.statusCode !== 200 || !res.complete) throw Error("upstream");
+          if (res.statusCode !== 200 || !res.complete)
+            throw Object.assign(Error("upstream"), { code: res.complete && res.statusCode });
           resolve(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))));
         } catch (e) { reject(e); }
       });
@@ -69,17 +70,20 @@ export async function dispatch(meta, payload, answer, dir = "/var/lib/router-loc
           slots[0].n_ctx !== route.slotContext) throw Error("slot");
     }
     const result = await send(host, route.port, signal, payload, route.maxReply);
-    release = true;
+    release = !route.refusals;
     const c = result.choices?.[0], m = c?.message;
     if (result.model !== payload.model || !Array.isArray(result.choices) || result.choices.length !== 1 ||
-        c.finish_reason !== "stop" || m?.role !== "assistant" || m.tool_calls ||
+        c.finish_reason !== "stop" || m?.role !== "assistant" ||
+        (m.tool_calls && !(route.emptyTools && Array.isArray(m.tool_calls) && m.tool_calls.length === 0)) ||
         (!route.reasoning && (m.reasoning || m.reasoning_content)) || typeof m.content !== "string" || Buffer.byteLength(m.content) > 256 ||
         !/^\s*\{\s*"[a-z]+"\s*:\s*"[a-z]+"\s*\}\s*$/.test(m.content)) throw Error("output");
     const actual = JSON.parse(m.content);
     if (JSON.stringify(actual) !== JSON.stringify(answer)) throw Error("mismatch");
+    release = true;
     await audit(dir, meta, "verified", start);
     return actual;
-  } catch {
+  } catch (e) {
+    if (route.refusals?.includes(e.code)) release = true;
     await audit(dir, meta, "unavailable", start);
     return null;
   } finally {
