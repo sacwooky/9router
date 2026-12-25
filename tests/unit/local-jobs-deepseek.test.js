@@ -71,7 +71,9 @@ beforeEach(async () => {
     if (req.method === "GET") return res.end('[{"n_ctx":32768,"is_processing":false}]');
     bodies.push(body);
     if (reply.hang) return;
+    if (reply.drop) return req.socket.destroy();
     res.statusCode = reply.status;
+    if (reply.cut) return res.writeHead(reply.status, { "content-length": 99 }).write("{", () => res.destroy());
     res.end(JSON.stringify({ model: reply.model ?? JSON.parse(body).model, choices: [{ finish_reason: reply.finish,
       message: { role: "assistant", content: reply.content, ...reply.message } }] }));
   });
@@ -151,25 +153,67 @@ it("never uses another route's host, or one outside the private range", async ()
   expect(fx.targets).toEqual([]);
 });
 
+const refusals = [400, 413, 429, 502, 503, 504].map(status => [`error ${status}`, { status }]);
+const wrong = ["a wrong answer", { content: '{"severity":"healthy"}' }];
+const noTools = ["an empty tool list", { message: { tool_calls: [] } }];
+const tool = ["a tool call", { message: { tool_calls: [{}] } }];
+// Fails once, then asks again with a good reply: 200 only if the lock was released.
+const failThenRetry = async (change, model = ds) => {
+  const good = { ...reply };
+  Object.assign(reply, change);
+  const first = await ask(model);
+  expect([first.status, await first.text()]).toEqual([503, ""]);
+  const locked = (await readdir(fx.dir)).includes(model.split("/")[0] + ".lock");
+  if (change.down) await new Promise(done => server.listen(fx.port, "127.0.0.1", done));
+  reply = good;
+  expect((await ask(model)).status).toBe(locked ? 503 : 200);
+  return locked;
+};
+const stop = () => new Promise(done => server.close(done));
+
+it.each(refusals)("reports not available after a complete %s and releases the lock", async (_, change) => {
+  expect(await failThenRetry(change)).toBe(false);
+  expect(fx.targets).toEqual([dsPost, dsPost]);
+});
+
+it("reports not available when nothing listens, and releases the lock", async () => {
+  await stop();
+  expect(await failThenRetry({ down: true })).toBe(false);
+  expect(fx.targets).toEqual([dsPost, dsPost]);
+});
+
 it.each([
-  ...[400, 413, 429, 502, 503, 504].map(status => [`error ${status}`, { status }]),
+  ["another error status", { status: 500 }],
+  ["a refusal cut off midway", { status: 429, cut: true }],
+  ["an answer cut off midway", { cut: true }],
+  ["a dropped connection", { drop: true }],
+  ["an oversized refusal", { status: 429, message: { reasoning: "x".repeat(262144) } }],
+  ["an oversized reply", { message: { reasoning: "x".repeat(262144) } }],
   ["an answer cut off by length", { finish: "length" }],
   ["another finish reason", { finish: "tool_calls" }],
   ["another model name", { model: "DeepSeek-V4.1-Flash" }],
-  ["a wrong answer", { content: '{"severity":"healthy"}' }],
+  wrong, tool,
+  ["tool calls that are not a list", { message: { tool_calls: { length: 0 } } }],
   ["the answer only in the thinking", { content: "", message: { reasoning_content: '{"severity":"delayed"}' } }],
-  ["an oversized reply", { message: { reasoning: "x".repeat(262144) } }],
-])("reports not available after %s", async (_, change) => {
-  Object.assign(reply, change);
-  const response = await ask();
-  expect([response.status, await response.text()]).toEqual([503, ""]);
+])("reports not available after %s and stays locked", async (_, change) => {
+  expect(await failThenRetry(change)).toBe(true);
   expect(fx.targets).toEqual([dsPost]);
 });
 
-it("reports not available when nothing listens", async () => {
-  await new Promise(done => server.close(done));
-  expect((await ask()).status).toBe(503);
-  expect(fx.targets).toEqual([dsPost]);
+it.each([[], null])("treats tool_calls %j as absent", async tool_calls => {
+  reply.message = { tool_calls };
+  expect((await ask()).status).toBe(200);
+  expect(await readdir(fx.dir)).not.toContain("fxds.lock");
+});
+
+it("keeps Qwen's lock rules: errors lock, a complete wrong answer does not", async () => {
+  for (const [, change] of [wrong, tool, noTools]) expect(await failThenRetry(change, q4)).toBe(false);
+  for (const [, change] of refusals) {
+    expect(await failThenRetry(change, q4)).toBe(true);
+    await rm(join(fx.dir, "fxq4.lock"));
+  }
+  await stop();
+  expect(await failThenRetry({ down: true }, q4)).toBe(true);
 });
 
 it("reports not available after its time limit, and stays locked without blocking Qwen", async () => {
