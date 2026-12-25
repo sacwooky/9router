@@ -188,8 +188,10 @@ it("reports not available after its time limit, and stays locked without blockin
 
 it("has no rule for an unknown device, and a frozen table", async () => {
   const send = vi.fn();
-  expect(await dispatch({ device: "fxq5", source: "fleet", receipt }, {}, {}, fx.dir, send, "100.64.0.9")).toBeNull();
+  for (const device of ["fxq5", "constructor"])
+    expect(await dispatch({ device, source: "fleet", receipt }, {}, {}, fx.dir, send, "100.64.0.9")).toBeNull();
   expect(send).not.toHaveBeenCalled();
+  expect(await readdir(fx.dir)).toEqual([]);
   for (const o of [routes, ...Object.values(routes), ...Object.values(routes).map(r => r.settings)])
     expect(Object.isFrozen(o)).toBe(true);
 });
