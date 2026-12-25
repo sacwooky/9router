@@ -83,6 +83,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
       # TZ: one upstream snapshot holds the machine's time zone offset.
+      # XDG_CONFIG_HOME: GitHub sets it, and two tests expect the user's own config folder.
       - name: Run every test file without a network
         working-directory: tests
         run: |
@@ -91,6 +92,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/data"
           # vitest exits non-zero for the known failures; check-full-suite.mjs decides, and fails without a report.
           sudo unshare --net bash -c 'ip link set lo up && user="$1" && shift && exec sudo -u "$user" env "$@"' _ "$USER" \
-            PATH="$PATH" HOME="$RUNNER_TEMP/home" DATA_DIR="$RUNNER_TEMP/data" TZ=UTC \
+            -u XDG_CONFIG_HOME PATH="$PATH" HOME="$RUNNER_TEMP/home" DATA_DIR="$RUNNER_TEMP/data" TZ=UTC \
             npx vitest run --testTimeout=30000 --reporter=default --reporter=json --outputFile.json="$report" || true
           node check-full-suite.mjs "$report"
