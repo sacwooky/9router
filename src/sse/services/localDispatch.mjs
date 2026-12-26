@@ -74,7 +74,8 @@ export async function dispatch(meta, payload, answer, dir = "/var/lib/router-loc
     const c = result.choices?.[0], m = c?.message;
     if (result.model !== payload.model || !Array.isArray(result.choices) || result.choices.length !== 1 ||
         c.finish_reason !== "stop" || m?.role !== "assistant" ||
-        (m.tool_calls && !(route.emptyTools && Array.isArray(m.tool_calls) && m.tool_calls.length === 0)) ||
+        ((route.emptyTools ? m.tool_calls != null : m.tool_calls) &&
+          !(route.emptyTools && Array.isArray(m.tool_calls) && m.tool_calls.length === 0)) ||
         (!route.reasoning && (m.reasoning || m.reasoning_content)) || typeof m.content !== "string" || Buffer.byteLength(m.content) > 256 ||
         !/^\s*\{\s*"[a-z]+"\s*:\s*"[a-z]+"\s*\}\s*$/.test(m.content)) throw Error("output");
     const actual = JSON.parse(m.content);
