@@ -520,6 +520,25 @@ Runtime visibility sources:
 - optional deep request/translation logs under `logs/` when `ENABLE_REQUEST_LOGS=true`
 - dashboard usage endpoints (`/api/usage/*`) for UI consumption
 
+### Localds thinking off
+
+For `POST /v1/messages` to `localds/DeepSeek-V4.1-Flash-1214`, an explicit off
+request should reach the model door as `reasoning_effort: "none"`. A symptom of
+the old behavior is a successful answer that still streams thinking deltas.
+The provider's default off setting still uses the generic DeepSeek shape, which
+this door ignores. Recheck the behavior if the node prefix or model ID changes.
+
+Use a synthetic prompt with explicit off. Correlate the request in the router
+log for the resolved model. In an isolated test environment with
+`ENABLE_REQUEST_LOGS=true`, check `logs/<session>/4_req_target.json` for
+`reasoning_effort: "none"` with no top-level `thinking` field. An off run
+should return text with zero thinking deltas. Repeat with an omitted setting
+or max effort as a control. Keep credentials and user prompts out of captures.
+
+To roll back after a failed cutover, drain the shared router, restore the
+previous trusted image and launcher, restart the service, and confirm the
+prior image ID and a normal-mode response.
+
 ## Security-Sensitive Boundaries
 
 - JWT secret (`JWT_SECRET`) secures dashboard session cookie verification/signing
