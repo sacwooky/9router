@@ -1,7 +1,7 @@
 import { detectFormat, getTargetFormat, resolveTransport } from "../services/provider.js";
 import { translateRequest } from "../translator/index.js";
 import { AntigravityInlineDataError } from "../translator/errors.js";
-import { applyThinking, extractThinking, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
+import { applyThinking, extractThinking, parseSuffix, stripThinkingSuffix } from "../translator/concerns/thinkingUnified.js";
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache, addDefaultThinking } from "../translator/formats/claude.js";
 import { createStreamController } from "../utils/streamHandler.js";
@@ -44,6 +44,19 @@ import { captureClaudeThinking, prepareClaudeTurns } from "../services/claudeThi
 export function stripContinuityFields(body) {
   if (Array.isArray(body?.messages)) body.messages = body.messages.map(cleanChatMessage);
   return body;
+}
+
+function wantsLocaldsThinkingOff({ sourceFormat, targetFormat, provider, model, credentials, body }) {
+  if (sourceFormat !== FORMATS.CLAUDE || targetFormat !== FORMATS.OPENAI
+      || !provider?.startsWith("openai-compatible-")
+      || credentials?.providerSpecificData?.prefix !== "localds") return false;
+
+  const { cleanModel, override } = parseSuffix(model);
+  if (cleanModel !== "DeepSeek-V4.1-Flash-1214") return false;
+
+  const intent = override ?? extractThinking(body);
+  if (intent) return intent.mode === "none";
+  return body.chat_template_kwargs?.enable_thinking === false;
 }
 
 /**
@@ -103,6 +116,7 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
   const targetFormat = useTransport?.format || modelTargetFormat || getTargetFormat(provider, credentials);
   if (useTransport && credentials) credentials.runtimeTransport = useTransport;
   const stripList = getModelStrip(alias, model);
+  const localdsThinkingOff = wantsLocaldsThinkingOff({ sourceFormat, targetFormat, provider, model, credentials, body });
 
   // Inject provider-level thinking config override (only if client hasn't set)
   // on/off → extended type (body.thinking), none/low/medium/high → effort type (body.reasoning_effort)
@@ -224,6 +238,11 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
     customToolNames = translatedBody._customToolNames;
     delete translatedBody._customToolNames;
     translatedBody.model = stripThinkingSuffix(upstreamModel);
+  }
+  if (localdsThinkingOff) {
+    // The signed localds door ignores DeepSeek's generic thinking:disabled flag.
+    delete translatedBody.thinking;
+    translatedBody.reasoning_effort = "none";
   }
   if (Array.isArray(body.input) || sourceFormat === FORMATS.OPENAI_RESPONSES) stripContinuityFields(translatedBody);
 
