@@ -25,8 +25,15 @@ const server = createServer((request, response) => {
   if (upstream.disconnect) return request.socket.destroy();
   if (upstream.location) return response.writeHead(302, { Location: upstream.location }).end();
   response.writeHead(upstream.status, { "Content-Type": "application/json" });
-  if (upstream.stalled) return response.flushHeaders();
-  response.end(upstream.body ?? JSON.stringify({ data: [{ id: "org/model" }] }));
+  const body = upstream.body ?? JSON.stringify({ data: [{ id: "org/model" }] });
+  if (upstream.stalled) {
+    response.flushHeaders();
+    // If the router fails to abort, finish late so the elapsed-time assertion can fail.
+    const delayedBody = setTimeout(() => response.end(body), 3800);
+    response.once("close", () => clearTimeout(delayedBody));
+    return;
+  }
+  response.end(body);
 });
 
 beforeAll(async () => {
