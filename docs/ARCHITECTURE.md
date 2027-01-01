@@ -108,6 +108,19 @@ Important compatibility routes:
 - `src/app/api/v1beta/models/route.js`
 - `src/app/api/v1beta/models/[...path]/route.js`
 
+On `GET /v1/models`, rows under the `local4`, `local36` and `localds` prefixes include
+`served: true` when the selected active connection's model endpoint returns HTTP 200
+and lists the exact upstream ID. The field is omitted for an unconfirmed model, and
+saved rows remain listed. The list uses the first active connection for each provider
+ID. When provider IDs share a prefix, the first emitted row for each model ID supplies
+the connection used to determine that row's status.
+
+Probes connect directly and run in parallel, with a two-second deadline covering
+headers and body.
+Each connection shares its in-flight probe and caches the result for four seconds.
+Requests carrying the internal models-fetch header skip the probes. Restricted API
+keys receive the usual filtered list, including `served` on eligible rows.
+
 Management domains:
 
 - Auth/settings: `src/app/api/auth/*`, `src/app/api/settings/*`
