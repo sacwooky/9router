@@ -29,6 +29,8 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
+import { fetch as directFetch } from "undici";
+import { getLocalModelProbe, isLocalServedPrefix } from "./localServed.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -303,14 +305,15 @@ function inferKindFromUnknownModelId(modelId) {
   return LLM_KIND;
 }
 
-async function fetchCompatibleModelIds(connection) {
-  if (!connection?.apiKey) return [];
+async function fetchCompatibleModelIds(connection, { probe = false } = {}) {
+  const empty = { modelIds: [], servedIds: new Set() };
+  if (!connection?.apiKey) return empty;
 
   const baseUrl = typeof connection?.providerSpecificData?.baseUrl === "string"
     ? connection.providerSpecificData.baseUrl.trim().replace(/\/$/, "")
     : "";
 
-  if (!baseUrl) return [];
+  if (!baseUrl) return empty;
 
   let url = `${baseUrl}/models`;
   const headers = {
@@ -329,34 +332,46 @@ async function fetchCompatibleModelIds(connection) {
     headers["anthropic-version"] = "2023-06-01";
     headers.Authorization = `Bearer ${connection.apiKey}`;
   } else {
-    return [];
+    return empty;
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), probe ? 2000 : 5000);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
-    const response = await fetch(url, {
+    // The global fetch wrapper logs and can retry upstream failures. Local
+    // liveness probes make a direct request so upstream details stay private.
+    const fetchModels = probe ? directFetch : fetch;
+    const response = await fetchModels(url, {
       method: "GET",
       headers: { ...headers, [INTERNAL_MODELS_FETCH_HEADER]: "1" },
       cache: "no-store",
       signal: controller.signal,
+      ...(probe && { redirect: "manual" }),
     });
-    clearTimeout(timeoutId);
-
-    if (!response.ok) return [];
+    if (!probe) clearTimeout(timeoutId);
+    if (!response.ok) {
+      if (probe) controller.abort();
+      return empty;
+    }
 
     const data = await response.json();
     const rawModels = parseOpenAIStyleModels(data);
 
-    return Array.from(
+    const modelIds = Array.from(
       new Set(
         rawModels
           .map((model) => model?.id || model?.name || model?.model)
           .filter((modelId) => typeof modelId === "string" && modelId.trim() !== "")
       )
     );
+    const servedIds = probe && response.status === 200
+      ? new Set(rawModels.map((model) => model?.id))
+      : empty.servedIds;
+    return { modelIds, servedIds };
   } catch {
-    return [];
+    return empty;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -503,6 +518,7 @@ export async function buildModelsList(kindFilter, options = {}) {
   }
 
   const models = [];
+  const pendingServedRows = new Map();
   const combosByName = new Map(
     combos.filter((c) => typeof c?.name === "string").map((c) => [c.name, c]),
   );
@@ -568,20 +584,43 @@ export async function buildModelsList(kindFilter, options = {}) {
       });
     }
   } else {
-    for (const [providerId, conn] of activeConnectionByProvider.entries()) {
-      if (!providerMatchesKinds(providerId, kindFilter)) continue;
-
-      const staticAlias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
-      const outputAlias = (
-        conn?.providerSpecificData?.prefix
-        || getProviderAlias(providerId)
-        || staticAlias
-      ).trim();
-      // Skip providers disabled via the "*" wildcard sentinel before running
-      // any live catalog fetch (including noAuth providers such as opencode).
-      if (isProviderDisabled(outputAlias) || isProviderDisabled(staticAlias) || isProviderDisabled(providerId)) {
-        continue;
+    const providers = [...activeConnectionByProvider]
+      .filter(([providerId]) => providerMatchesKinds(providerId, kindFilter))
+      .map(([providerId, conn]) => {
+        const staticAlias = PROVIDER_ID_TO_ALIAS[providerId] || providerId;
+        const outputAlias = (
+          conn?.providerSpecificData?.prefix
+          || getProviderAlias(providerId)
+          || staticAlias
+        ).trim();
+        return { providerId, conn, staticAlias, outputAlias };
+      }).filter(({ providerId, staticAlias, outputAlias }) =>
+        // Skip providers disabled via the "*" wildcard sentinel before running live fetches.
+        ![outputAlias, staticAlias, providerId].some(isProviderDisabled)
+      );
+    const compatibleAccount = (providerId) => selectCatalogAccount(connections.filter((c) =>
+      c.provider === providerId && c.apiKey && c.providerSpecificData?.baseUrl
+    ));
+    const localCatalogs = new Map();
+    if (options.includeLocalServed && !skipDynamicFetch) {
+      // Start all probes before model assembly, including local discovery for
+      // a compatible provider with no saved IDs.
+      for (const { providerId, conn, staticAlias, outputAlias } of providers) {
+        if (!isLocalServedPrefix(outputAlias)) continue;
+        const anthropic = isAnthropicCompatibleProvider(providerId);
+        if (!anthropic && !isOpenAICompatibleProvider(providerId)) continue;
+        const served = getLocalModelProbe(conn, fetchCompatibleModelIds);
+        const enabled = conn.providerSpecificData?.enabledModels;
+        const hasSavedIds = Array.isArray(enabled) && enabled.length > 0
+          ? enabled.some((id) => typeof id === "string" && id.trim() !== "")
+          : PROVIDER_MODELS[staticAlias]?.length > 0;
+        const account = hasSavedIds ? null : compatibleAccount(providerId);
+        const discovery = account && getLocalModelProbe(account, fetchCompatibleModelIds);
+        localCatalogs.set(providerId, { served, discovery });
       }
+    }
+
+    for (const { providerId, conn, staticAlias, outputAlias } of providers) {
       const providerModels = PROVIDER_MODELS[staticAlias] || [];
       let enabledModels = conn?.providerSpecificData?.enabledModels;
       if (providerId === "azure") {
@@ -613,10 +652,11 @@ export async function buildModelsList(kindFilter, options = {}) {
         : providerModels.map((model) => model.id);
 
       if (isCompatibleProvider && rawModelIds.length === 0 && !skipDynamicFetch) {
-        const account = selectCatalogAccount(connections.filter((c) =>
-          c.provider === providerId && c.apiKey && c.providerSpecificData?.baseUrl
-        ));
-        rawModelIds = await fetchCompatibleModelIds(account);
+        const localCatalog = localCatalogs.get(providerId);
+        const catalog = localCatalog
+          ? await localCatalog.discovery
+          : await fetchCompatibleModelIds(compatibleAccount(providerId));
+        rawModelIds = catalog?.modelIds ?? [];
       }
 
       // Config-driven live catalog override (e.g. Kiro returns dynamic
@@ -770,6 +810,8 @@ export async function buildModelsList(kindFilter, options = {}) {
           if (Array.isArray(thinkingLevels) && thinkingLevels.length > 0) model.thinking_levels = thinkingLevels;
         }
         models.push(model);
+        const probe = localCatalogs.get(providerId)?.served;
+        if (probe) pendingServedRows.set(model, { modelId, probe });
       }
 
       // Web search/fetch — provider IS the model, expose as {alias}/search and/or {alias}/fetch with explicit kind
@@ -800,6 +842,10 @@ export async function buildModelsList(kindFilter, options = {}) {
     seenModelIds.add(model.id);
     dedupedModels.push(model);
   }
+  await Promise.all(dedupedModels.filter((model) => pendingServedRows.has(model)).map(async (model) => {
+    const { modelId, probe } = pendingServedRows.get(model);
+    if ((await probe).servedIds.has(modelId)) model.served = true;
+  }));
 
   return dedupedModels;
 }
@@ -827,7 +873,7 @@ export async function GET(request) {
     const skipDynamicFetch = request?.headers?.get(INTERNAL_MODELS_FETCH_HEADER) === "1";
     const data = await filterModelsListForKey(
       await getKeyAccessContext(request),
-      await buildModelsList([LLM_KIND], { skipDynamicFetch })
+      await buildModelsList([LLM_KIND], { skipDynamicFetch, includeLocalServed: true })
     );
     return Response.json({ object: "list", data }, {
       headers: { "Access-Control-Allow-Origin": "*" },
